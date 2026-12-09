@@ -54,6 +54,8 @@ if os.path.exists(_accounts_file):
     #   {"123456789012": ["x", "dev", "g"]}
     ACCOUNTS = {}
     for aid, v in _raw.items():
+        if not re.match(r'^\d{12}$', aid):
+            continue  # skip metadata keys such as "_comment"
         if isinstance(v, (list, tuple)):
             ACCOUNTS[aid] = tuple(v[:3])
         else:
