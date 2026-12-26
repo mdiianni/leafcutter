@@ -78,7 +78,7 @@ leafcutter currently evaluates **40 AWS services** across **223 distinct cost-sa
 **Compute**
 
 - AWS Lambda (4 checks)
-- Amazon EC2 (8 checks)
+- Amazon EC2 (9 checks)
 
 **Containers**
 
@@ -243,7 +243,7 @@ Every check below is drawn directly from the analyser source code — nothing he
 </details>
 
 <details>
-<summary><strong>Amazon EC2</strong> — 8 checks (Compute)</summary>
+<summary><strong>Amazon EC2</strong> — 9 checks (Compute)</summary>
 
 - Savings Plan Gap
 - Savings Plan Active
@@ -251,6 +251,7 @@ Every check below is drawn directly from the analyser source code — nothing he
 - Reserved Instance
 - Instance Family Upgrade
 - Graviton Migration
+- SP Ineligible Generation
 - Right Sizing
 - Stopped Instance
 

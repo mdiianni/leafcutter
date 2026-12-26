@@ -189,13 +189,13 @@ class TestRiSuppressedWhenSpActive:
     """When org Compute SP is active (has_org_sp=True), per-instance
     reserved-instance opportunities must NOT be generated."""
 
-    def _make_ec2_data(self, has_org_sp, days_running=90):
+    def _make_ec2_data(self, has_org_sp, days_running=90, itype="m7i.xlarge"):
         od_price_hr = 0.192   # m5.xlarge
         return {
             "instances": [{
                 "id":          "i-abc123",
                 "name":        "test-server",
-                "type":        "m5.xlarge",
+                "type":        itype,
                 "state":       "running",
                 "az":          "eu-central-1a",
                 "arch":        "x86_64",
@@ -205,7 +205,7 @@ class TestRiSuppressedWhenSpActive:
                 "age_days":    days_running,
                 "launch_time": "2026-01-01T00:00:00Z",
                 "tags":        {},
-                "family":      "m5",
+                "family":      itype.split(".")[0],
                 "size":        "xlarge",
                 "vcpu":        4,
                 "ram_gb":      16,
@@ -237,6 +237,14 @@ class TestRiSuppressedWhenSpActive:
         ri_opps = [o for o in opps if o.get("type") == "reserved-instance"]
         assert len(ri_opps) == 0, \
             f"RI opps must be suppressed when Compute SP is active, found: {ri_opps}"
+
+    def test_ri_and_sp_ineligible_flagged_for_pre_gen7_with_org_sp(self):
+        """Pre-gen7 instances are not SP-covered: RI stays valid and sp-ineligible-generation fires."""
+        import analyse_ec2
+        data = self._make_ec2_data(has_org_sp=True, days_running=120, itype="m5.xlarge")
+        types = {o["type"] for o in analyse_ec2.analyse(data)}
+        assert "reserved-instance" in types
+        assert "sp-ineligible-generation" in types
 
     def test_ri_opportunity_generated_when_no_sp(self):
         """When has_org_sp=False and instance > 30 days OD, RI opp must be generated."""

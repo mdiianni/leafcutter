@@ -334,6 +334,27 @@ monthly_saving    = (current_hourly - recommended_hourly) * 730
 
 ---
 
+## Opportunity 3b — Savings Plan Generation Eligibility (gen7+)
+
+**Severity:** 🟠 HIGH
+**Opportunity type:** `sp-ineligible-generation`
+
+Compute Savings Plans are assumed to cover only **generation 7 and newer** families
+(`SP_MIN_GENERATION = 7` in `analyse_ec2.py`; generation parsed from the family digit,
+e.g. `m7i-flex` → 7). Pre-gen7 On-Demand instances older than 30 days keep paying full
+On-Demand even when org SP coverage looks healthy.
+
+- Only runs when an org SP is detected; skips Spot, `cost-analyser:ignore` instances.
+- Target = gen7+/gen8 same-arch family (`NEWER_FAMILY_MAP`), else Graviton (`GRAVITON_MAP`).
+- Saving = SP discount (`RI_1YR_DISCOUNT`) on the target only, so it is additive with
+  `instance-family-upgrade` / `graviton-migration` (no double counting).
+- `reserved-instance` is suppressed only when an SP is active **and** the type is gen7+.
+- `NEWER_FAMILY_MAP` targets are all gen7+; gen7→gen8 upgrades added (m8i/c8i/r8i Intel,
+  m8a/c8a/r8a AMD). Gen8 prices in `ON_DEMAND` are approximate eu-central-1 values.
+- Graviton targets stay ARM64: flag as a dependency warning.
+
+---
+
 ## Opportunity 4 — ARM64 / Graviton Migration
 
 **Severity:** ⚠️ DEPENDENCY  
