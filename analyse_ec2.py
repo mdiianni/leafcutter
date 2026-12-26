@@ -14,6 +14,7 @@ Corrections vs v1:
 import boto3
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -76,9 +77,24 @@ ON_DEMAND = {
     # ── Intel Flex (burstable baseline, cheaper for lightly-used workloads) ───
     "m7i-flex.large": 0.0854, "m7i-flex.xlarge": 0.1709, "m7i-flex.2xlarge": 0.3418,
     "c7i-flex.large": 0.0762, "c7i-flex.xlarge": 0.1524, "c7i-flex.2xlarge": 0.3048,
+    # ── Gen7+ additions (approximate eu-central-1; refresh via update_pricing.py) ──
+    "m7i.4xlarge": 0.8224, "c7i.4xlarge": 0.7168, "r7g.4xlarge": 0.9674,
+    "r7i.large": 0.1485, "r7i.xlarge": 0.2970, "r7i.2xlarge": 0.5940, "r7i.4xlarge": 1.1880,
+    # ── Intel Granite Rapids (gen8) ───────────────────────────────────────────
+    "m8i.large": 0.1050, "m8i.xlarge": 0.2100, "m8i.2xlarge": 0.4200, "m8i.4xlarge": 0.8400,
+    "c8i.large": 0.0915, "c8i.xlarge": 0.1830, "c8i.2xlarge": 0.3660, "c8i.4xlarge": 0.7320,
+    "r8i.large": 0.1380, "r8i.xlarge": 0.2760, "r8i.2xlarge": 0.5520, "r8i.4xlarge": 1.1040,
+    # ── AMD EPYC Turin (gen8) ─────────────────────────────────────────────────
+    "m8a.large": 0.1160, "m8a.xlarge": 0.2320, "m8a.2xlarge": 0.4640, "m8a.4xlarge": 0.9280,
+    "c8a.large": 0.1030, "c8a.xlarge": 0.2060, "c8a.2xlarge": 0.4120, "c8a.4xlarge": 0.8240,
+    "r8a.large": 0.1530, "r8a.xlarge": 0.3060, "r8a.2xlarge": 0.6120, "r8a.4xlarge": 1.2240,
 }
 
 RI_1YR_DISCOUNT = 0.38   # conservative 38% off on-demand for 1yr no-upfront
+
+# Compute Savings Plan eligibility: only this generation and newer is assumed to be
+# covered. Older families keep paying On-Demand even when SP coverage looks healthy.
+SP_MIN_GENERATION = 7
 
 # Graviton equivalents (x86/AMD family → Graviton family)
 GRAVITON_MAP = {
@@ -91,20 +107,21 @@ GRAVITON_MAP = {
     "c7g": "c8g", "c6g": "c8g",
     "r7g": "r8g", "r6g": "r8g",
     # x86 → Graviton4 (skip gen, better savings)
-    "m7i": "m8g", "m7a": "m8g",
-    "c7i": "c8g",
-    "r7i": "r8g",
+    "m7i": "m8g", "m7a": "m8g", "m8i": "m8g", "m8a": "m8g",
+    "c7i": "c8g", "c7a": "c8g", "c8i": "c8g", "c8a": "c8g",
+    "r7i": "r8g", "r7a": "r8g", "r8i": "r8g", "r8a": "r8g",
 }
 
-# Safe same-arch newer family upgrades
+# Safe same-arch newer family upgrades. Targets are gen7+ so the instance also
+# becomes eligible for Savings Plan coverage (see SP_MIN_GENERATION).
 NEWER_FAMILY_MAP = {
-    "m5": "m6a", "m5a": "m6a",
-    "c5": "c6a",
-    "r5": "r6i",
-    "t3": "t3a",
-    "m6a": "m7a", "m6i": "m7a",
-    "c6a": "c7a", "c6i": "c7a",
-    "r6a": "r7a", "r6i": "r7a",
+    "m5": "m7a", "m5a": "m7a", "m6a": "m7a", "m6i": "m7a",
+    "c5": "c7a", "c5a": "c7a", "c6a": "c7a", "c6i": "c7a",
+    "r5": "r7a", "r5a": "r7a", "r6a": "r7a", "r6i": "r7a",
+    # gen7 → gen8, same vendor
+    "m7i": "m8i", "m7a": "m8a",
+    "c7i": "c8i", "c7a": "c8a",
+    "r7i": "r8i", "r7a": "r8a",
 }
 
 SIZE_ORDER = ["nano", "micro", "small", "medium", "large", "xlarge",
@@ -113,6 +130,16 @@ SIZE_ORDER = ["nano", "micro", "small", "medium", "large", "xlarge",
 # ── Cache helpers ─────────────────────────────────────────────────────────────
 # ── Pricing helpers ───────────────────────────────────────────────────────────
 def od_price(itype):    return ON_DEMAND.get(itype)
+
+def instance_generation(itype):
+    """Generation number from an instance type ('m7i.large' → 7, 'm7i-flex.large' → 7)."""
+    m = re.match(r"^[a-z]+(\d+)", itype.split(".")[0])
+    return int(m.group(1)) if m else None
+
+def sp_eligible(itype):
+    """True when the instance generation is assumed covered by Compute Savings Plans."""
+    gen = instance_generation(itype)
+    return gen is not None and gen >= SP_MIN_GENERATION
 def graviton_type(itype):
     fam, sz = itype.rsplit(".", 1)
     gfam = GRAVITON_MAP.get(fam)
@@ -469,10 +496,11 @@ def analyse(data):
                 has_ri = True
                 break
 
-        if not has_ri and age > 30 and not sp_data["has_org_sp"]:
-            # Skip RI recommendations when org Compute SP is active: the SP already
-            # provides ~38% discount on this compute. Recommending RIs on top would
-            # double-count the saving. Address coverage gaps via sp-coverage-gap instead.
+        if not has_ri and age > 30 and not (sp_data["has_org_sp"] and sp_eligible(itype)):
+            # Skip RI recommendations only when an org Compute SP is active AND the
+            # instance generation is SP-eligible (gen7+): the SP already provides ~38%
+            # discount, so an RI would double-count. Older generations are not covered
+            # by the SP and keep paying On-Demand, so an RI remains valid for them.
             ri_saving  = price * RI_1YR_DISCOUNT * 730
             monthly_od = price * 730
             opps.append({
@@ -489,6 +517,42 @@ def analyse(data):
                     f"A 1-year no-upfront RI saves ~${ri_saving:.2f}/month ({RI_1YR_DISCOUNT*100:.0f}% off). "
                     f"Note: Spot/EKS nodes are excluded from this check. "
                     f"If org Savings Plans are being expanded, prioritise these instances."
+                ),
+            })
+
+    # ── Savings Plan eligibility: pre-gen7 On-Demand instances are not covered ─
+    if sp_data["has_org_sp"]:
+        for inst in od_instances:
+            itype = inst["type"]
+            price = inst["od_price_hr"]
+            name  = inst["name"] or inst["id"]
+            if not price or sp_eligible(itype) or (inst["age_days"] or 0) <= 30:
+                continue
+            if inst["tags"].get("cost-analyser:ignore", "").lower() == "true":
+                continue
+            target = newer_x86_type(itype) or graviton_type(itype)
+            target_od = od_price(target) if target else None
+            monthly_od = price * 730
+            if target_od:
+                # Only the SP discount on the target; the family/arch delta is already
+                # counted by instance-family-upgrade / graviton-migration.
+                saving = target_od * 730 * RI_1YR_DISCOUNT
+                target_txt = f"Move to {target} (gen{instance_generation(target)}) to gain SP coverage"
+            else:
+                saving = 0.0
+                target_txt = "Move to a gen7+ family to gain SP coverage"
+            opps.append({
+                "resource_id": inst["id"], "name": name,
+                "type": "sp-ineligible-generation", "severity": HIGH,
+                "current_mo": round(monthly_od, 2), "saving_mo": round(saving, 2),
+                "dep_warning": ("Target is ARM64 — container images must be built for linux/arm64."
+                                if target and target == graviton_type(itype) and target != newer_x86_type(itype) else ""),
+                "recommendation": (
+                    f"Instance {inst['id']} ({itype}, '{name}') is generation "
+                    f"{instance_generation(itype)}; Compute Savings Plans are assumed to cover "
+                    f"gen{SP_MIN_GENERATION}+ only, so it runs at full On-Demand "
+                    f"(~${monthly_od:.2f}/month) despite org SP coverage. {target_txt}"
+                    + (f": ~${saving:.2f}/month additional SP discount (on top of the family-upgrade saving)." if saving else ".")
                 ),
             })
 
